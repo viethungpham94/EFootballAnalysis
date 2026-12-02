@@ -3,9 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'">
   <title>Sports Data Hub</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.tailwindcss.com" referrerpolicy="no-referrer"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" integrity="sha384-vsrfeLOOY6KuIYKDlmVH5UiBmgIdB1oEf7p01YgWHuqmOHfZr374+odEv96n9tNC" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   
   <script>
     // --- GITHUB PAGES STATIC DATA SHIM ---
@@ -146,7 +148,10 @@
             })).sort((a, b) => (order[a.position] || 99) - (order[b.position] || 99));
             result = { data: rows };
           } else if (path === '/api/audit') {
-            result = db.audit[domain];
+            result = (db.audit && db.audit[domain]) || {
+              total_matches: 0, valid: 0, warning: 0, error: 0,
+              complete_11_count: 0, zero_players_count: 0, unassigned_players_count: 0, results: []
+            };
           } else if (path === '/api/standings') {
             const season = q.get('season');
             let rows = [...(d.standings || [])];
@@ -933,39 +938,64 @@
               goals_per_90: round(sumCol('goals_scored') / p90, 2),
               assists_per_90: round(sumCol('assists') / p90, 2),
               ga_per_90: round((sumCol('goals_scored') + sumCol('assists')) / p90, 2),
+              passes_per_90: round(pt / p90, 1),
+              passes_successful_per_90: round(ps / p90, 1),
+              shots_per_90: round(st / p90, 2),
+              shots_on_target_per_90: round(so / p90, 2),
+              tackles_per_90: round(tt / p90, 2),
+              tackles_won_per_90: round(tw / p90, 2),
+              interceptions_per_90: round(sumCol('interceptions') / p90, 2),
+              clearances_per_90: round(sumCol('clearances') / p90, 2),
+              distance_dribbled_per_90: round(sumCol('distance_dribbled') / p90, 1),
               pass_acc: pt > 0 ? round(ps * 100 / pt, 1) : 0,
               shot_acc: st > 0 ? round(so * 100 / st, 1) : 0,
+              shot_conversion: st > 0 ? round(sumCol('goals_scored') * 100 / st, 1) : 0,
               tackle_win_pct: tt > 0 ? round(tw * 100 / tt, 1) : 0,
               win_rate: pRows.length ? round(wins * 100 / pRows.length, 1) : 0
             };
 
-            const eligible = pRows.length > 10 && totalMins >= 900;
-            let radarPct = { eligible: false, apps: pRows.length, mins: Math.round(totalMins) };
+            const isIntl = (targetDom === 'international');
+            const minAppsReq = isIntl ? 3 : 11;
+            const minMinsReq = isIntl ? 180 : 900;
+            const eligible = pRows.length >= minAppsReq && totalMins >= minMinsReq;
+            let radarPct = {
+              eligible: false,
+              apps: pRows.length,
+              mins: Math.round(totalMins),
+              min_apps_req: minAppsReq,
+              min_mins_req: minMinsReq
+            };
             if (eligible) {
               const byP = {};
               for (const r of (td.players || [])) {
                 const pn = norm(r.highlighted_player).toLowerCase();
                 if (!pn) continue;
-                if (!byP[pn]) byP[pn] = { apps: 0, mins: 0, deltaSum: 0, ga: 0, ps: 0, tw: 0, spSum: 0, distSum: 0 };
+                if (!byP[pn]) byP[pn] = { apps: 0, mins: 0, deltaSum: 0, g: 0, a: 0, st: 0, ps: 0, tw: 0, ic: 0, spSum: 0, distSum: 0 };
                 const x = byP[pn];
                 const posKey = norm(r.highlighted_position).toUpperCase();
                 const bmVal = tBm[posKey] || 6.0;
                 x.apps += 1;
                 x.mins += safeMins(r.time_on_pitch, 90);
                 x.deltaSum += (num(r.overall_rating, 6.0) - bmVal);
-                x.ga += num(r.goals_scored, 0) + num(r.assists, 0);
+                x.g += num(r.goals_scored, 0);
+                x.a += num(r.assists, 0);
+                x.st += num(r.shots_total, 0);
                 x.ps += num(r.passes_successful, 0);
                 x.tw += num(r.tackles_won, 0);
+                x.ic += num(r.interceptions, 0);
                 x.spSum += num(r.average_speed, 0);
                 x.distSum += num(r.distance_dribbled, 0);
               }
-              const pool = Object.values(byP).filter(x => x.apps > 10 && x.mins >= 900).map(x => {
+              const pool = Object.values(byP).filter(x => x.apps >= minAppsReq && x.mins >= minMinsReq).map(x => {
                 const xp90 = Math.max(1, x.mins / 90);
                 return {
                   delta: x.deltaSum / x.apps,
-                  ga_p90: x.ga / xp90,
+                  goals_p90: x.g / xp90,
+                  assists_p90: x.a / xp90,
+                  shot_conv: x.st > 0 ? (x.g * 100 / x.st) : 0,
                   pass_p90: x.ps / xp90,
                   tackle_p90: x.tw / xp90,
+                  interceptions_p90: x.ic / xp90,
                   speed: x.spSum / x.apps,
                   dist_p90: x.distSum / xp90
                 };
@@ -978,19 +1008,21 @@
               };
               if (pool.length) {
                 const curDelta = pRows.reduce((s, r) => s + (num(r.overall_rating, 6.0) - (tBm[norm(r.highlighted_position).toUpperCase()] || 6.0)), 0) / apps;
-                const curPassP90 = ps / p90;
-                const curTackleP90 = tw / p90;
                 const curDistP90 = sumCol('distance_dribbled') / p90;
-                const speedPct = calcPct(summary.avg_speed, pool.map(x => x.speed));
-                const distPct = calcPct(curDistP90, pool.map(x => x.dist_p90));
                 radarPct = {
                   eligible: true,
                   pool_size: pool.length,
+                  min_apps_req: minAppsReq,
+                  min_mins_req: minMinsReq,
                   delta: calcPct(curDelta, pool.map(x => x.delta)),
-                  ga_p90: calcPct(summary.ga_per_90, pool.map(x => x.ga_p90)),
-                  pass_p90: calcPct(curPassP90, pool.map(x => x.pass_p90)),
-                  tackle_p90: calcPct(curTackleP90, pool.map(x => x.tackle_p90)),
-                  athleticism: round((speedPct + distPct) / 2, 1)
+                  goals_p90: calcPct(summary.goals_per_90, pool.map(x => x.goals_p90)),
+                  assists_p90: calcPct(summary.assists_per_90, pool.map(x => x.assists_p90)),
+                  shot_conv: calcPct(summary.shot_conversion, pool.map(x => x.shot_conv)),
+                  pass_p90: calcPct(summary.passes_successful_per_90, pool.map(x => x.pass_p90)),
+                  tackle_p90: calcPct(summary.tackles_won_per_90, pool.map(x => x.tackle_p90)),
+                  interceptions_p90: calcPct(summary.interceptions_per_90, pool.map(x => x.interceptions_p90)),
+                  speed: calcPct(summary.avg_speed, pool.map(x => x.speed)),
+                  dist_p90: calcPct(curDistP90, pool.map(x => x.dist_p90))
                 };
               }
             }
@@ -1151,7 +1183,12 @@
       };
 
       document.addEventListener('DOMContentLoaded', () => {
-        ['tab-review', 'tab-audit', 'tab-ocr', 'bucket-ocr', 'view-review', 'view-audit', 'view-ocr'].forEach(id => {
+        [
+          'tab-review', 'tab-audit', 'tab-ocr', 'bucket-ocr',
+          'view-review', 'view-audit', 'view-ocr',
+          'editPlayerModal', 'editMatchModal', 'editMilestoneModal', 'editStandingModal',
+          'btnSavePreferredName', 'btnResetPreferredName', 'profilePreferredNameNote'
+        ].forEach(id => {
           const el = document.getElementById(id);
           if (el) {
             if (id === 'bucket-ocr' && el.previousElementSibling && el.previousElementSibling.classList.contains('w-px')) {
@@ -1160,6 +1197,13 @@
             el.remove();
           }
         });
+        const nameInp = document.getElementById('profilePreferredNameInput');
+        if (nameInp) {
+          nameInp.readOnly = true;
+          nameInp.title = 'Player name (read-only in static preview)';
+          nameInp.classList.remove('border-2', 'border-slate-700', 'focus:border-emerald-500');
+          nameInp.classList.add('border', 'border-slate-800/60', 'cursor-default');
+        }
       });
     })();
   </script>
@@ -1343,6 +1387,9 @@
       </button>
       <button onclick="switchTab('profile')" id="tab-profile" class="subtab-btn px-3.5 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition-all flex items-center gap-1.5">
         <span>👤</span> <span>Player Profile</span>
+      </button>
+      <button onclick="switchTab('compare')" id="tab-compare" class="subtab-btn px-3.5 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition-all flex items-center gap-1.5">
+        <span>⚔️</span> <span>Compare</span>
       </button>
       <button onclick="switchTab('review')" id="tab-review" class="subtab-btn px-3.5 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition-all flex items-center gap-1.5">
         <span>📝</span> <span>Data Grid</span>
@@ -2740,7 +2787,7 @@
                   ↺ Revert
                 </button>
               </div>
-              <p class="text-[11px] text-slate-400">
+              <p id="profilePreferredNameNote" class="text-[11px] text-slate-400">
                 Updating the preferred name will automatically update all match statistics and milestone records across the database.
               </p>
             </div>
@@ -3029,6 +3076,82 @@
         </div>
       </div>
 
+    </div>
+
+    <!-- ==================== PAGE 7: COMPARE 2 PLAYERS ==================== -->
+    <div id="view-compare" class="hidden space-y-6">
+      <!-- Top Control Bar: Player A & Player B Selectors -->
+      <div class="bg-slate-900 border border-slate-800 p-4 rounded-2xl grid grid-cols-1 lg:grid-cols-11 gap-3 items-center shadow-sm">
+        <div class="lg:col-span-5 flex flex-wrap sm:flex-nowrap items-center gap-2">
+          <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0"></span>
+          <span class="text-xs font-bold text-emerald-400 uppercase tracking-wider shrink-0">Player A</span>
+          <select id="compareSelectA" onchange="onCompareSelectChange('A', this.value)"
+                  class="bg-slate-950 border border-emerald-500/40 text-xs font-bold rounded-xl px-3 py-2 text-white outline-none focus:border-emerald-500 flex-1 min-w-[140px]">
+            <option value="">Loading players...</option>
+          </select>
+          <input type="text" id="compareSearchA" placeholder="Filter..." oninput="filterCompareDropdown('A', this.value)"
+                 class="bg-slate-950 border border-slate-700 text-xs rounded-xl px-2.5 py-2 text-slate-300 placeholder-slate-500 outline-none focus:border-emerald-500 w-28 sm:w-32">
+        </div>
+
+        <div class="lg:col-span-1 flex justify-center">
+          <button onclick="swapComparePlayers()" title="Swap Players"
+                  class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 transition-all cursor-pointer">
+            ⇄ Swap
+          </button>
+        </div>
+
+        <div class="lg:col-span-5 flex flex-wrap sm:flex-nowrap items-center gap-2">
+          <span class="w-2.5 h-2.5 rounded-full bg-sky-400 shrink-0"></span>
+          <span class="text-xs font-bold text-sky-400 uppercase tracking-wider shrink-0">Player B</span>
+          <select id="compareSelectB" onchange="onCompareSelectChange('B', this.value)"
+                  class="bg-slate-950 border border-sky-500/40 text-xs font-bold rounded-xl px-3 py-2 text-white outline-none focus:border-sky-500 flex-1 min-w-[140px]">
+            <option value="">Loading players...</option>
+          </select>
+          <input type="text" id="compareSearchB" placeholder="Filter..." oninput="filterCompareDropdown('B', this.value)"
+                 class="bg-slate-950 border border-slate-700 text-xs rounded-xl px-2.5 py-2 text-slate-300 placeholder-slate-500 outline-none focus:border-sky-500 w-28 sm:w-32">
+        </div>
+      </div>
+
+      <!-- Side-by-Side Hero Summary Cards -->
+      <div id="compareHeroGrid" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 text-xs text-slate-500 text-center">Select two players to compare.</div>
+      </div>
+
+      <!-- 9-Axis Dual-Overlay Radar + Head-to-Head Stats Table -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div class="lg:col-span-6 bg-slate-900 border border-slate-800 p-5 rounded-2xl flex flex-col space-y-3">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+            <div>
+              <h3 class="text-xs font-bold text-white uppercase tracking-wider">🕸️ 9-Axis Percentile Radar</h3>
+              <p id="compareRadarSubtitle" class="text-[11px] text-slate-400">Comparing per-90 & efficiency percentiles within current domain</p>
+            </div>
+          </div>
+          <div class="flex-1 flex items-center justify-center min-h-[340px] sm:min-h-[400px]">
+            <canvas id="compareRadarChart" class="max-h-[400px] w-full"></canvas>
+          </div>
+        </div>
+
+        <div class="lg:col-span-6 bg-slate-900 border border-slate-800 p-5 rounded-2xl flex flex-col space-y-3">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+            <div>
+              <h3 class="text-xs font-bold text-white uppercase tracking-wider">📊 Head-to-Head Statistics</h3>
+              <p class="text-[11px] text-slate-400">Career totals, per-90 output, efficiency, and defending</p>
+            </div>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs text-slate-300">
+              <thead class="bg-slate-950 text-[10px] uppercase text-slate-400 border-b border-slate-800">
+                <tr>
+                  <th id="compareThA" class="p-2.5 text-right text-emerald-400 font-bold">Player A</th>
+                  <th class="p-2.5 text-center text-slate-400">Metric</th>
+                  <th id="compareThB" class="p-2.5 text-left text-sky-400 font-bold">Player B</th>
+                </tr>
+              </thead>
+              <tbody id="compareStatsTableBody" class="divide-y divide-slate-800/60 font-mono text-[11px]"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
     </div>
 
   </main>
@@ -3335,6 +3458,18 @@
     let selectedMatchIds = new Set();
     let currentEditId = null;
 
+    function escHtml(v) {
+      return String(v === null || v === undefined ? '' : v)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+    function escJsUri(v) {
+      return encodeURIComponent(String(v === null || v === undefined ? '' : v)).replace(/'/g, '%27');
+    }
+
     // Timeline Evolution State
     let timelineData = null;
     let currentTimelineStep = 0;
@@ -3397,6 +3532,10 @@
     let allProfilePlayers = [];
     let currentProfilePlayer = null;
     let profileRadarChartInstance = null;
+    let comparePlayersList = [];
+    let comparePlayerA = null;
+    let comparePlayerB = null;
+    let compareRadarChartInstance = null;
 
     // Reusable plugin to draw % directly inside pie/doughnut slices
     const chartDatalabelsPlugin = {
@@ -3582,10 +3721,13 @@
         // 5. Refresh Audit cards
         try { loadAuditData(); } catch(e) { console.error("Audit data error:", e); }
 
-        // 6. Refresh Player Profile if open
+        // 6. Refresh Player Profile & Compare if open
         try { loadProfilePlayersList(); } catch(e) { console.error("Profile list error:", e); }
         if (currentProfilePlayer) {
           try { loadPlayerProfile(currentProfilePlayer); } catch(e) { console.error("Profile player error:", e); }
+        }
+        if (activeTab === 'compare') {
+          try { loadComparePlayersList(); } catch(e) { console.error("Compare error:", e); }
         }
 
         // 7. Refresh Active Data Grid sub-window if not explicitly skipped
@@ -3635,6 +3777,9 @@
 
       allProfilePlayers = [];
       currentProfilePlayer = null;
+      comparePlayersList = [];
+      comparePlayerA = null;
+      comparePlayerB = null;
       await loadFilterOptions();
 
       if (activeTab === 'ocr') {
@@ -3660,8 +3805,9 @@
 
     function switchTab(tab) {
       activeTab = tab;
-      ['best11', 'individual', 'team', 'profile', 'review', 'audit', 'ocr'].forEach(t => {
-        document.getElementById(`view-${t}`).classList.toggle('hidden', t !== tab);
+      ['best11', 'individual', 'team', 'profile', 'compare', 'review', 'audit', 'ocr'].forEach(t => {
+        const viewEl = document.getElementById(`view-${t}`);
+        if (viewEl) viewEl.classList.toggle('hidden', t !== tab);
         const btn = document.getElementById(`tab-${t}`);
         if (btn) {
           if (t === tab) {
@@ -3697,6 +3843,13 @@
           loadProfilePlayersList();
         } else if (currentProfilePlayer) {
           loadPlayerProfile(currentProfilePlayer);
+        }
+      }
+      if (tab === 'compare') {
+        if (!comparePlayersList || comparePlayersList.length === 0) {
+          loadComparePlayersList();
+        } else {
+          loadCompareData();
         }
       }
       if (tab === 'audit') loadAuditData();
@@ -3737,42 +3890,43 @@
         const compList = data.competitions || [];
         const playerList = [...new Set((pnData.players || pnData.data || []).map(p => p.original_name).filter(Boolean))].sort();
 
+        const escOpt = v => escHtml(v);
         ['batchCompInput', 'batchMatchCompInput'].forEach(id => {
           const el = document.getElementById(id);
           if (!el) return;
-          el.innerHTML = '<option value="">-- Competition --</option>' + compList.map(c => `<option value="${c}">${c}</option>`).join('');
+          el.innerHTML = '<option value="">-- Competition --</option>' + compList.map(c => `<option value="${escOpt(c)}">${escOpt(c)}</option>`).join('');
         });
         const modalCompEl = document.getElementById('modalMatchCompetition');
         if (modalCompEl) {
-          modalCompEl.innerHTML = '<option value="">-- Select Competition --</option>' + compList.map(c => `<option value="${c}">${c}</option>`).join('');
+          modalCompEl.innerHTML = '<option value="">-- Select Competition --</option>' + compList.map(c => `<option value="${escOpt(c)}">${escOpt(c)}</option>`).join('');
         }
         const modalPlayerEl = document.getElementById('modalPlayerName');
         if (modalPlayerEl) {
-          modalPlayerEl.innerHTML = playerList.map(p => `<option value="${p}">${p}</option>`).join('');
+          modalPlayerEl.innerHTML = playerList.map(p => `<option value="${escOpt(p)}">${escOpt(p)}</option>`).join('');
         }
         const msPlayerListEl = document.getElementById('milestonePlayerDatalist');
         if (msPlayerListEl) {
-          msPlayerListEl.innerHTML = playerList.map(p => `<option value="${p}"></option>`).join('');
+          msPlayerListEl.innerHTML = playerList.map(p => `<option value="${escOpt(p)}"></option>`).join('');
         }
         const msAwardEl = document.getElementById('modalMilestoneAward');
         if (msAwardEl) {
           const awards = data.milestone_awards || [];
-          msAwardEl.innerHTML = '<option value="">-- Select Award --</option>' + awards.map(a => `<option value="${a}">${a}</option>`).join('');
+          msAwardEl.innerHTML = '<option value="">-- Select Award --</option>' + awards.map(a => `<option value="${escOpt(a)}">${escOpt(a)}</option>`).join('');
         }
         const msCatEl = document.getElementById('modalMilestoneCategory');
         if (msCatEl) {
           const cats = data.milestone_categories || [];
-          msCatEl.innerHTML = '<option value="">-- Select Category --</option>' + cats.map(c => `<option value="${c}">${c}</option>`).join('');
+          msCatEl.innerHTML = '<option value="">-- Select Category --</option>' + cats.map(c => `<option value="${escOpt(c)}">${escOpt(c)}</option>`).join('');
         }
         const msCompEl = document.getElementById('modalMilestoneComp');
         if (msCompEl) {
           const msComps = [...new Set([...compList, 'Overall'])].sort();
-          msCompEl.innerHTML = '<option value="">-- Select Competition --</option>' + msComps.map(c => `<option value="${c}">${c}</option>`).join('');
+          msCompEl.innerHTML = '<option value="">-- Select Competition --</option>' + msComps.map(c => `<option value="${escOpt(c)}">${escOpt(c)}</option>`).join('');
         }
         const msSeasonEl = document.getElementById('modalMilestoneSeason');
         if (msSeasonEl) {
           const msSeasons = data.seasons || [];
-          msSeasonEl.innerHTML = '<option value="">-- Select Season --</option>' + msSeasons.map(s => `<option value="${s}">${s}</option>`).join('');
+          msSeasonEl.innerHTML = '<option value="">-- Select Season --</option>' + msSeasons.map(s => `<option value="${escOpt(s)}">${escOpt(s)}</option>`).join('');
         }
         const seasonSelect = document.getElementById('globalSeason');
         if (seasonSelect) {
@@ -3888,7 +4042,7 @@
           const sign = p.weighted_delta >= 0 ? '+' : '';
           const dCol = p.weighted_delta >= 0 ? 'text-emerald-400' : 'text-rose-400';
           const borderCls = idx === 0 ? 'border-amber-400/70 bg-amber-500/10' : 'border-slate-800 bg-slate-950/80';
-          const posStr = (p.positions_played || []).join(' / ');
+          const posStr = escHtml((p.positions_played || []).join(' / '));
           return `
             <div class="rounded-xl p-3.5 border ${borderCls} flex flex-col justify-between space-y-2">
               <div class="flex items-center justify-between">
@@ -3896,7 +4050,7 @@
                 <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-bold">${posStr}</span>
               </div>
               <div>
-                <div class="text-sm font-bold text-white truncate">${p.player}</div>
+                <div class="text-sm font-bold text-white truncate">${escHtml(p.player)}</div>
                 <div class="flex items-baseline gap-1.5 mt-0.5">
                   <span class="text-base font-mono font-black ${dCol}">${sign}${p.weighted_delta.toFixed(3)}</span>
                   <span class="text-[10px] text-slate-400">wΔ (${p.avg_rating}⭐)</span>
@@ -4028,19 +4182,19 @@
       const sq2 = step.squad2 || {};
 
       const renderCard = (cand, role, cand2) => {
-        if (!cand) return `<div class="bg-black/50 text-[10px] px-2 py-1 rounded text-slate-500">${role}</div>`;
+        if (!cand) return `<div class="bg-black/50 text-[10px] px-2 py-1 rounded text-slate-500">${escHtml(role)}</div>`;
         const deltaClass = cand.delta >= 0 ? 'text-emerald-400' : 'text-rose-400';
         const deltaSign = cand.delta >= 0 ? '+' : '';
         const starBadge = cand.below_min_mins ? `<span class="text-amber-400 font-black ml-0.5" title="Below minimum minutes threshold (fallback)">*</span>` : '';
         const starBadge2 = cand2 && cand2.below_min_mins ? `<span class="text-amber-400 font-black ml-0.5" title="Below minimum minutes threshold (fallback)">*</span>` : '';
         const subHtml = cand2 ? `
           <div class="mt-1 pt-0.5 border-t border-white/10 text-[9px] text-slate-400 whitespace-nowrap flex flex-col items-center sm:block">
-            <span class="text-slate-300 font-semibold">${cand2.player.split(' ').pop()}${starBadge2}</span> <span class="font-mono">(${cand2.rolling_form})</span>
+            <span class="text-slate-300 font-semibold">${escHtml(cand2.player.split(' ').pop())}${starBadge2}</span> <span class="font-mono">(${cand2.rolling_form})</span>
           </div>` : '';
         return `
           <div class="flex flex-col items-center bg-slate-950/85 backdrop-blur-md px-1.5 sm:px-3 py-1 sm:py-1.5 rounded-xl border border-white/20 shadow-lg min-w-[66px] sm:min-w-[85px]">
-            <span class="text-[8px] sm:text-[9px] font-black uppercase text-amber-400 tracking-wider">${role}</span>
-            <span class="text-[9px] sm:text-[11px] font-bold text-white whitespace-nowrap">${cand.player.split(' ').pop()}${starBadge}</span>
+            <span class="text-[8px] sm:text-[9px] font-black uppercase text-amber-400 tracking-wider">${escHtml(role)}</span>
+            <span class="text-[9px] sm:text-[11px] font-bold text-white whitespace-nowrap">${escHtml(cand.player.split(' ').pop())}${starBadge}</span>
             <div class="flex items-center gap-1 mt-0.5">
               <span class="text-[9px] sm:text-[10px] font-bold text-slate-200">⭐ ${cand.rolling_form}</span>
               <span class="text-[8px] sm:text-[9px] font-mono font-bold ${deltaClass}">(${deltaSign}${cand.delta})</span>
@@ -4101,8 +4255,8 @@
           contList.innerHTML += `
             <div class="flex items-center justify-between p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-xs">
               <div class="flex items-center space-x-2">
-                <span class="w-2.5 h-2.5 rounded-full" style="background-color: ${p.color}"></span>
-                <span class="font-bold text-white">${p.player}</span>
+                <span class="w-2.5 h-2.5 rounded-full" style="background-color: ${escHtml(p.color)}"></span>
+                <span class="font-bold text-white">${escHtml(p.player)}</span>
                 <span class="text-[10px] text-slate-500 font-mono">(${p.apps} apps)</span>
               </div>
               <div class="flex items-center space-x-2">
@@ -4252,8 +4406,8 @@
         const deltaColor = p.delta >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold';
         tbody.innerHTML += `
           <tr class="hover:bg-slate-800/40 transition-colors">
-            <td class="p-3 font-semibold text-white">${p.player}</td>
-            <td class="p-3"><span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-bold">${p.position}</span></td>
+            <td class="p-3 font-semibold text-white">${escHtml(p.player)}</td>
+            <td class="p-3"><span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-bold">${escHtml(p.position)}</span></td>
             <td class="p-3 text-slate-400">${p.apps}</td>
             <td class="p-3 font-bold text-white">${p.avg_rating.toFixed(2)}</td>
             <td class="p-3 text-amber-400">${p.benchmark.toFixed(1)}</td>
@@ -4567,8 +4721,8 @@
           if (!list || list.length <= 1) return '';
           return list.slice(1, 3).map((item, idx) => `
             <div class="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-800/60">
-              <span class="truncate hover:text-white cursor-pointer" onclick="openPlayerProfile('${encodeURIComponent(item.highlighted_player)}')">#${idx + 2} ${item.highlighted_player}</span>
-              <span class="font-bold text-slate-300">${item[valKey]}${unit}</span>
+              <span class="truncate hover:text-white cursor-pointer" onclick="openPlayerProfile('${escJsUri(item.highlighted_player)}')">#${idx + 2} ${escHtml(item.highlighted_player)}</span>
+              <span class="font-bold text-slate-300">${escHtml(item[valKey])}${escHtml(unit)}</span>
             </div>
           `).join('');
         }
@@ -4577,8 +4731,8 @@
           if (!list || list.length <= 1) return '';
           return list.slice(1, 3).map((item, idx) => `
             <div class="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-800/60">
-              <span class="truncate hover:text-white cursor-pointer" onclick="openPlayerProfile('${encodeURIComponent(item.highlighted_player)}')">#${idx + 2} ${item.highlighted_player} (${item.season || '-'})</span>
-              <span class="font-bold text-slate-300">${item[valKey]}${unit}</span>
+              <span class="truncate hover:text-white cursor-pointer" onclick="openPlayerProfile('${escJsUri(item.highlighted_player)}')">#${idx + 2} ${escHtml(item.highlighted_player)} (${escHtml(item.season || '-')})</span>
+              <span class="font-bold text-slate-300">${escHtml(item[valKey])}${escHtml(unit)}</span>
             </div>
           `).join('');
         }
@@ -4605,7 +4759,7 @@
                 <span class="text-[10px] font-black uppercase text-amber-400 tracking-wider">👑 All-Time Top Scorer</span>
                 <span class="text-xs">🥇</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-amber-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(topScorer ? topScorer.highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-amber-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(topScorer ? topScorer.highlighted_player : '')}')">
                 ${topScorer ? topScorer.highlighted_player : '-'}
               </span>
               <span class="text-xs text-amber-300 font-bold block">${topScorer ? Math.round(topScorer.total_goals) + ' Goals' : '-'}</span>
@@ -4623,7 +4777,7 @@
                 <span class="text-[10px] font-black uppercase text-cyan-400 tracking-wider">🎯 Playmaker King</span>
                 <span class="text-xs">🥇</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-cyan-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(topAssister ? topAssister.highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-cyan-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(topAssister ? topAssister.highlighted_player : '')}')">
                 ${topAssister ? topAssister.highlighted_player : '-'}
               </span>
               <span class="text-xs text-cyan-300 font-bold block">${topAssister ? Math.round(topAssister.total_assists) + ' Assists' : '-'}</span>
@@ -4641,7 +4795,7 @@
                 <span class="text-[10px] font-black uppercase text-emerald-400 tracking-wider">👔 Manager MOTM King</span>
                 <span class="text-xs">🥇</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-emerald-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(topMgrMotm ? topMgrMotm.highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-emerald-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(topMgrMotm ? topMgrMotm.highlighted_player : '')}')">
                 ${topMgrMotm ? topMgrMotm.highlighted_player : '-'}
               </span>
               <span class="text-xs text-emerald-300 font-bold block">${topMgrMotm ? topMgrMotm.total_mgr_motm + ' Benchmark Awards' : '-'}</span>
@@ -4659,7 +4813,7 @@
                 <span class="text-[10px] font-black uppercase text-yellow-400 tracking-wider">⭐ Career Fan MOTMs</span>
                 <span class="text-xs">🥇</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-yellow-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(topFanMotm ? topFanMotm.highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-yellow-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(topFanMotm ? topFanMotm.highlighted_player : '')}')">
                 ${topFanMotm ? topFanMotm.highlighted_player : '-'}
               </span>
               <span class="text-xs text-yellow-300 font-bold block">${topFanMotm ? topFanMotm.total_motm + ' Fan MOTMs' : '-'}</span>
@@ -4677,7 +4831,7 @@
                 <span class="text-[10px] font-black uppercase text-indigo-400 tracking-wider">🎖️ Century Club (Caps)</span>
                 <span class="text-xs">🥇</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-indigo-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(topCaps ? topCaps.highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-indigo-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(topCaps ? topCaps.highlighted_player : '')}')">
                 ${topCaps ? topCaps.highlighted_player : '-'}
               </span>
               <span class="text-xs text-indigo-300 font-bold block">${topCaps ? topCaps.apps + ' Total Matches' : '-'}</span>
@@ -4695,7 +4849,7 @@
                 <span class="text-[10px] font-black uppercase text-rose-400 tracking-wider">🏆 Season Goals Record</span>
                 <span class="text-xs">⚡</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-rose-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(topSeasonGoal ? topSeasonGoal.highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-rose-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(topSeasonGoal ? topSeasonGoal.highlighted_player : '')}')">
                 ${topSeasonGoal ? topSeasonGoal.highlighted_player : '-'}
               </span>
               <span class="text-xs text-rose-300 font-bold block">${topSeasonGoal ? Math.round(topSeasonGoal.total_season_goals) + ' Goals' : '-'}</span>
@@ -4713,7 +4867,7 @@
                 <span class="text-[10px] font-black uppercase text-sky-400 tracking-wider">🅰️ Season Assists Record</span>
                 <span class="text-xs">⚡</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-sky-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(topSeasonAssist ? topSeasonAssist.highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-sky-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(topSeasonAssist ? topSeasonAssist.highlighted_player : '')}')">
                 ${topSeasonAssist ? topSeasonAssist.highlighted_player : '-'}
               </span>
               <span class="text-xs text-sky-300 font-bold block">${topSeasonAssist ? Math.round(topSeasonAssist.total_season_assists) + ' Assists' : '-'}</span>
@@ -4731,7 +4885,7 @@
                 <span class="text-[10px] font-black uppercase text-pink-400 tracking-wider">⚽ Match Goals Haul</span>
                 <span class="text-xs">⚡</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-pink-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(topMatchGoal ? topMatchGoal.highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-pink-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(topMatchGoal ? topMatchGoal.highlighted_player : '')}')">
                 ${topMatchGoal ? topMatchGoal.highlighted_player : '-'}
               </span>
               <span class="text-xs text-pink-300 font-bold block">${topMatchGoal ? Math.round(topMatchGoal.goals_scored) + ' Goals in 1 Match' : '-'}</span>
@@ -4749,7 +4903,7 @@
                 <span class="text-[10px] font-black uppercase text-cyan-400 tracking-wider">🎯 Match Assists Record</span>
                 <span class="text-xs">⚡</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-cyan-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(topMatchAssist ? topMatchAssist.highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-cyan-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(topMatchAssist ? topMatchAssist.highlighted_player : '')}')">
                 ${topMatchAssist ? topMatchAssist.highlighted_player : '-'}
               </span>
               <span class="text-xs text-cyan-300 font-bold block">${topMatchAssist ? Math.round(topMatchAssist.assists) + ' Assists in 1 Match' : '-'}</span>
@@ -4767,7 +4921,7 @@
                 <span class="text-[10px] font-black uppercase text-teal-400 tracking-wider">🪄 Match Passes Record</span>
                 <span class="text-xs">⚡</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-teal-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(topMatchPass ? topMatchPass.highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-teal-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(topMatchPass ? topMatchPass.highlighted_player : '')}')">
                 ${topMatchPass ? topMatchPass.highlighted_player : '-'}
               </span>
               <span class="text-xs text-teal-300 font-bold block">${topMatchPass ? Math.round(topMatchPass.passes_total) + ' Passes in 1 Match' : '-'}</span>
@@ -4785,7 +4939,7 @@
                 <span class="text-[10px] font-black uppercase text-orange-400 tracking-wider">🚀 Match Shots Record</span>
                 <span class="text-xs">⚡</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-orange-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(topMatchShot ? topMatchShot.highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-orange-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(topMatchShot ? topMatchShot.highlighted_player : '')}')">
                 ${topMatchShot ? topMatchShot.highlighted_player : '-'}
               </span>
               <span class="text-xs text-orange-300 font-bold block">${topMatchShot ? Math.round(topMatchShot.shots_total) + ' Shots in 1 Match' : '-'}</span>
@@ -4803,7 +4957,7 @@
                 <span class="text-[10px] font-black uppercase text-emerald-400 tracking-wider">🛡️ Defensive Wall (Tackles)</span>
                 <span class="text-xs">🧱</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-emerald-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(topMatchTackle ? topMatchTackle.highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-emerald-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(topMatchTackle ? topMatchTackle.highlighted_player : '')}')">
                 ${topMatchTackle ? topMatchTackle.highlighted_player : '-'}
               </span>
               <span class="text-xs text-emerald-300 font-bold block">${topMatchTackle ? Math.round(topMatchTackle.tackles_won) + ' Tackles Won' : '-'}</span>
@@ -4821,7 +4975,7 @@
                 <span class="text-[10px] font-black uppercase text-purple-400 tracking-wider">⚡ Top Speed Record</span>
                 <span class="text-xs">🏃</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-purple-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(topSpeed ? topSpeed.highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-purple-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(topSpeed ? topSpeed.highlighted_player : '')}')">
                 ${topSpeed ? topSpeed.highlighted_player : '-'}
               </span>
               <span class="text-xs text-purple-300 font-bold block">${topSpeed ? topSpeed.average_speed + ' km/h' : '-'}</span>
@@ -4839,7 +4993,7 @@
                 <span class="text-[10px] font-black uppercase text-orange-400 tracking-wider">🔥 Goal Streak</span>
                 <span class="text-xs">⚡</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-orange-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(rec.streak_goals && rec.streak_goals[0] ? rec.streak_goals[0].highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-orange-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(rec.streak_goals && rec.streak_goals[0] ? rec.streak_goals[0].highlighted_player : '')}')">
                 ${rec.streak_goals && rec.streak_goals[0] ? rec.streak_goals[0].highlighted_player : '-'}
               </span>
               <span class="text-xs text-orange-300 font-bold block">${rec.streak_goals && rec.streak_goals[0] ? rec.streak_goals[0].streak + ' Consecutive Games' : '-'}</span>
@@ -4857,7 +5011,7 @@
                 <span class="text-[10px] font-black uppercase text-teal-400 tracking-wider">🎯 Assist Streak</span>
                 <span class="text-xs">⚡</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-teal-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(rec.streak_assists && rec.streak_assists[0] ? rec.streak_assists[0].highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-teal-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(rec.streak_assists && rec.streak_assists[0] ? rec.streak_assists[0].highlighted_player : '')}')">
                 ${rec.streak_assists && rec.streak_assists[0] ? rec.streak_assists[0].highlighted_player : '-'}
               </span>
               <span class="text-xs text-teal-300 font-bold block">${rec.streak_assists && rec.streak_assists[0] ? rec.streak_assists[0].streak + ' Consecutive Games' : '-'}</span>
@@ -4875,7 +5029,7 @@
                 <span class="text-[10px] font-black uppercase text-lime-400 tracking-wider">⚡ G+A Streak</span>
                 <span class="text-xs">🔥</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-lime-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(rec.streak_ga && rec.streak_ga[0] ? rec.streak_ga[0].highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-lime-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(rec.streak_ga && rec.streak_ga[0] ? rec.streak_ga[0].highlighted_player : '')}')">
                 ${rec.streak_ga && rec.streak_ga[0] ? rec.streak_ga[0].highlighted_player : '-'}
               </span>
               <span class="text-xs text-lime-300 font-bold block">${rec.streak_ga && rec.streak_ga[0] ? rec.streak_ga[0].streak + ' Consecutive Games' : '-'}</span>
@@ -4893,7 +5047,7 @@
                 <span class="text-[10px] font-black uppercase text-rose-400 tracking-wider">🎩 Goal Hat-tricks &amp; Pokers</span>
                 <span class="text-xs">⚽</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-rose-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(rec.goal_hattricks && rec.goal_hattricks[0] ? rec.goal_hattricks[0].highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-rose-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(rec.goal_hattricks && rec.goal_hattricks[0] ? rec.goal_hattricks[0].highlighted_player : '')}')">
                 ${rec.goal_hattricks && rec.goal_hattricks[0] ? rec.goal_hattricks[0].highlighted_player : '-'}
               </span>
               <span class="text-xs text-rose-300 font-bold block">${rec.goal_hattricks && rec.goal_hattricks[0] ? rec.goal_hattricks[0].total_hattricks + 'x (3+ Goals)' : '-'}</span>
@@ -4911,7 +5065,7 @@
                 <span class="text-[10px] font-black uppercase text-sky-400 tracking-wider">🎩 Assist Hat-tricks &amp; Pokers</span>
                 <span class="text-xs">🎯</span>
               </div>
-              <span class="text-base font-bold text-white hover:text-sky-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${encodeURIComponent(rec.assist_hattricks && rec.assist_hattricks[0] ? rec.assist_hattricks[0].highlighted_player : '')}')">
+              <span class="text-base font-bold text-white hover:text-sky-300 cursor-pointer transition-colors block truncate" onclick="openPlayerProfile('${escJsUri(rec.assist_hattricks && rec.assist_hattricks[0] ? rec.assist_hattricks[0].highlighted_player : '')}')">
                 ${rec.assist_hattricks && rec.assist_hattricks[0] ? rec.assist_hattricks[0].highlighted_player : '-'}
               </span>
               <span class="text-xs text-sky-300 font-bold block">${rec.assist_hattricks && rec.assist_hattricks[0] ? rec.assist_hattricks[0].total_hattricks + 'x (3+ Assists)' : '-'}</span>
@@ -4933,7 +5087,7 @@
             gbContainer.innerHTML = gbList.map(item => `
               <div class="bg-slate-950/90 rounded-xl p-3.5 border border-amber-500/40 shadow-md space-y-2.5 hover:border-amber-500/70 transition-all">
                 <div class="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                  <span class="text-xs font-mono font-black text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/30">${item.season} Edition</span>
+                  <span class="text-xs font-mono font-black text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/30">${escHtml(item.season)} Edition</span>
                   <span class="text-xs">🏆</span>
                 </div>
                 <!-- 1st Place Winner -->
@@ -4942,8 +5096,8 @@
                     <span class="text-lg">🥇</span>
                     <div class="min-w-0">
                       <span class="text-[9px] font-black uppercase tracking-wider text-amber-300 block">Golden Ball Winner</span>
-                      <span class="text-xs font-black text-white hover:text-amber-300 cursor-pointer truncate block" onclick="openPlayerProfile('${encodeURIComponent(item.winner || '')}')">
-                        ${item.winner || '-'}
+                      <span class="text-xs font-black text-white hover:text-amber-300 cursor-pointer truncate block" onclick="openPlayerProfile('${escJsUri(item.winner || '')}')">
+                        ${escHtml(item.winner || '-')}
                       </span>
                     </div>
                   </div>
@@ -4953,16 +5107,16 @@
                 <div class="space-y-1.5 pt-1 text-[11px]">
                   ${item.runner_up ? `
                     <div class="flex items-center justify-between text-slate-300 px-1 hover:text-white">
-                      <span class="flex items-center gap-1.5 truncate cursor-pointer" onclick="openPlayerProfile('${encodeURIComponent(item.runner_up)}')">
-                        <span>🥈</span> <span class="font-bold text-slate-200">2nd</span> ${item.runner_up}
+                      <span class="flex items-center gap-1.5 truncate cursor-pointer" onclick="openPlayerProfile('${escJsUri(item.runner_up)}')">
+                        <span>🥈</span> <span class="font-bold text-slate-200">2nd</span> ${escHtml(item.runner_up)}
                       </span>
                       <span class="text-[9px] text-slate-400 font-bold bg-slate-900 px-1 rounded">Silver</span>
                     </div>
                   ` : ''}
                   ${item.third ? `
                     <div class="flex items-center justify-between text-slate-400 px-1 hover:text-white">
-                      <span class="flex items-center gap-1.5 truncate cursor-pointer" onclick="openPlayerProfile('${encodeURIComponent(item.third)}')">
-                        <span>🥉</span> <span class="font-bold text-slate-300">3rd</span> ${item.third}
+                      <span class="flex items-center gap-1.5 truncate cursor-pointer" onclick="openPlayerProfile('${escJsUri(item.third)}')">
+                        <span>🥉</span> <span class="font-bold text-slate-300">3rd</span> ${escHtml(item.third)}
                       </span>
                       <span class="text-[9px] text-amber-700 font-bold bg-slate-900 px-1 rounded">Bronze</span>
                     </div>
@@ -5153,7 +5307,7 @@
 
           tbody.innerHTML += `
             <tr class="hover:bg-slate-800/40 transition-colors">
-              <td class="p-2.5 font-bold text-white">${r.team}</td>
+              <td class="p-2.5 font-bold text-white">${escHtml(r.team)}</td>
               <td class="p-2.5 text-slate-300">${r.played}</td>
               <td class="p-2.5 font-semibold text-slate-200">${r.w}W - ${r.d}D - ${r.l}L</td>
               <td class="p-2.5"><span class="text-emerald-400 font-bold">${r.gf}</span> / <span class="text-rose-400">${r.ga}</span></td>
@@ -5501,10 +5655,10 @@
         const card = (title, item, valText, colorCls) => item ? `
           <div class="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-900/90 border border-slate-800">
             <div class="min-w-0 pr-2">
-              <div class="text-[10px] text-slate-400 font-semibold">${title}</div>
-              <div class="text-xs font-bold text-white truncate">${item.team} <span class="text-[10px] text-slate-500 font-normal">(${item.played}m)</span></div>
+              <div class="text-[10px] text-slate-400 font-semibold">${escHtml(title)}</div>
+              <div class="text-xs font-bold text-white truncate">${escHtml(item.team)} <span class="text-[10px] text-slate-500 font-normal">(${item.played}m)</span></div>
             </div>
-            <span class="text-xs font-mono font-bold ${colorCls} whitespace-nowrap">${valText}</span>
+            <span class="text-xs font-mono font-bold ${colorCls} whitespace-nowrap">${escHtml(valText)}</span>
           </div>` : '';
         insightsEl.innerHTML = [
           card('Top GF / 90 Mins', topGf90, topGf90 ? `${topGf90.gf_per_match}/90` : '-', 'text-emerald-400'),
@@ -5583,7 +5737,7 @@
             <tr class="hover:bg-slate-800/40 transition-colors">
               <td class="p-2.5 font-bold text-white flex items-center gap-2">
                 <span>${isComp ? '🏆' : '🛡️'}</span>
-                <span>${name}</span>
+                <span>${escHtml(name)}</span>
               </td>
               <td class="p-2.5 text-center text-slate-300 font-semibold">${matches}</td>
               <td class="p-2.5 text-center text-slate-400">${wdl}</td>
@@ -6786,7 +6940,7 @@
           return `
             <tr class="hover:bg-slate-800/40 transition-colors border-b border-slate-800/40">
               <td class="py-2 px-3 font-semibold text-white whitespace-nowrap">
-                <a href="javascript:void(0)" onclick="openPlayerProfile('${encodeURIComponent(m.player)}')" class="hover:text-emerald-400 transition-colors">
+                <a href="javascript:void(0)" onclick="openPlayerProfile('${escJsUri(m.player)}')" class="hover:text-emerald-400 transition-colors">
                   ${m.player}
                 </a>
               </td>
@@ -6964,6 +7118,7 @@
     }
 
     async function loadAuditData() {
+      if (!document.getElementById('auditTotalCount')) return;
       try {
         const res = await fetch(`/api/audit?domain=${activeDomain}`);
         const report = await res.json();
@@ -7489,6 +7644,9 @@
 
     function openPlayerProfile(playerName) {
       if (!playerName) return;
+      try {
+        playerName = decodeURIComponent(playerName);
+      } catch (e) {}
       switchTab('profile');
       loadPlayerProfile(playerName);
     }
@@ -7508,8 +7666,8 @@
       const sel = document.getElementById('profilePlayerSelect');
       if (!sel) return;
       sel.innerHTML = players.map(p => 
-        `<option value="${p.name}" ${selectName && selectName.toLowerCase() === p.name.toLowerCase() ? 'selected' : ''}>
-          ${p.name} (${p.primary_position || 'N/A'} • ${p.apps} apps • ${p.avg_rating}⭐)
+        `<option value="${escHtml(p.name)}" ${selectName && selectName.toLowerCase() === p.name.toLowerCase() ? 'selected' : ''}>
+          ${escHtml(p.name)} (${escHtml(p.primary_position || 'N/A')} • ${p.apps} apps • ${p.avg_rating}⭐)
         </option>`
       ).join('');
 
@@ -7530,7 +7688,7 @@
       );
       const sel = document.getElementById('profilePlayerSelect');
       sel.innerHTML = filtered.map(p => 
-        `<option value="${p.name}">${p.name} (${p.primary_position || 'N/A'} • ${p.apps} apps)</option>`
+        `<option value="${escHtml(p.name)}">${escHtml(p.name)} (${escHtml(p.primary_position || 'N/A')} • ${p.apps} apps)</option>`
       ).join('');
       if (filtered.length > 0) {
         sel.value = filtered[0].name;
@@ -7635,8 +7793,8 @@
       if (data.seasons && data.seasons.length > 0) {
         seasonsTbody.innerHTML = data.seasons.map(sea => `
           <tr class="hover:bg-slate-800/40 transition-colors">
-            <td class="p-2.5 font-bold text-white">${sea.season}</td>
-            <td class="p-2.5"><span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-bold">${sea.position || '-'}</span></td>
+            <td class="p-2.5 font-bold text-white">${escHtml(sea.season)}</td>
+            <td class="p-2.5"><span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-bold">${escHtml(sea.position || '-')}</span></td>
             <td class="p-2.5 text-center font-bold text-slate-200">${sea.apps}</td>
             <td class="p-2.5 text-center text-slate-400">${Math.round(sea.minutes)}</td>
             <td class="p-2.5 text-center font-bold text-emerald-400">${sea.avg_rating}</td>
@@ -7854,7 +8012,7 @@
                   <div class="flex items-start gap-3 p-3 rounded-xl border ${meta.rankCardClass} transition-all hover:scale-[1.02] shadow-sm">
                     <span class="text-xl pt-0.5">${meta.rankIcon || meta.typeIcon}</span>
                     <div class="space-y-1 flex-1 min-w-0">
-                      <h4 class="text-xs font-bold text-white truncate" title="${meta.title}">${meta.title}</h4>
+                      <h4 class="text-xs font-bold text-white truncate" title="${escHtml(meta.title)}">${escHtml(meta.title)}</h4>
                       <div class="pt-0.5">${meta.rankBadge}</div>
                     </div>
                   </div>
@@ -7862,14 +8020,14 @@
               }).join('');
             return `
               <div class="space-y-2">
-                <div class="text-[11px] font-bold text-slate-300 uppercase tracking-wider px-1">${comp}</div>
+                <div class="text-[11px] font-bold text-slate-300 uppercase tracking-wider px-1">${escHtml(comp)}</div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">${cards}</div>
               </div>
             `;
           }).join('');
           return `
             <div class="bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
-              <div class="text-xs font-black text-amber-400 uppercase tracking-wider border-b border-slate-800 pb-1.5">Season ${szn}</div>
+              <div class="text-xs font-black text-amber-400 uppercase tracking-wider border-b border-slate-800 pb-1.5">Season ${escHtml(szn)}</div>
               ${compBlocks}
             </div>
           `;
@@ -7888,10 +8046,10 @@
           const scoreLine = (m.team1_res && m.team2_res) ? `${m.team1_res} - ${m.team2_res}` : (m.MatchID || '-');
           return `
           <tr class="hover:bg-slate-800/40 transition-colors">
-            <td class="p-2.5 text-slate-400 whitespace-nowrap">${m.DateTime ? m.DateTime.split(' ')[0] : (m.season || '-')}</td>
-            <td class="p-2.5 text-white font-medium whitespace-nowrap">${scoreLine}</td>
-            <td class="p-2.5 text-slate-400 whitespace-nowrap">${m.competition || '-'}</td>
-            <td class="p-2.5 text-center"><span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-bold">${m.highlighted_position || '-'}</span></td>
+            <td class="p-2.5 text-slate-400 whitespace-nowrap">${escHtml(m.DateTime ? m.DateTime.split(' ')[0] : (m.season || '-'))}</td>
+            <td class="p-2.5 text-white font-medium whitespace-nowrap">${escHtml(scoreLine)}</td>
+            <td class="p-2.5 text-slate-400 whitespace-nowrap">${escHtml(m.competition || '-')}</td>
+            <td class="p-2.5 text-center"><span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-bold">${escHtml(m.highlighted_position || '-')}</span></td>
             <td class="p-2.5 text-center font-bold text-white">${m.overall_rating}</td>
             <td class="p-2.5 text-center font-bold ${dCls}">${dSign}${m.delta_vs_benchmark}</td>
             <td class="p-2.5 text-center font-bold text-white">${Math.round(m.goals_scored || 0)}</td>
@@ -7920,21 +8078,43 @@
 
       const pct = s.radar_percentiles || {};
       const isPctEligible = !!pct.eligible;
+      const minApps = pct.min_apps_req || (activeDomain === 'international' ? 3 : 11);
+      const minMins = pct.min_mins_req || (activeDomain === 'international' ? 180 : 900);
       const radarData = isPctEligible
-        ? [pct.delta || 0, pct.ga_p90 || 0, pct.pass_p90 || 0, pct.tackle_p90 || 0, pct.athleticism || 0]
-        : [0, 0, 0, 0, 0];
+        ? [
+            pct.delta || 0,
+            pct.goals_p90 || 0,
+            pct.assists_p90 || 0,
+            pct.shot_conv || 0,
+            pct.pass_p90 || 0,
+            pct.tackle_p90 || 0,
+            pct.interceptions_p90 || 0,
+            pct.speed || 0,
+            pct.dist_p90 || 0
+          ]
+        : [0, 0, 0, 0, 0, 0, 0, 0, 0];
 
       const subEl = ctx.closest('.bg-slate-900')?.querySelector('p');
       if (subEl) {
         subEl.textContent = isPctEligible
-          ? `Per-90 percentile vs ${pct.pool_size} players (>10 matches & ≥900 mins)`
-          : `Requires >10 matches & ≥900 mins for percentile radar (${s.apps} apps, ${Math.round(s.total_minutes)} mins)`;
+          ? `Per-90 percentile vs ${pct.pool_size} players (≥${minApps} matches & ≥${minMins} mins)`
+          : `Requires ≥${minApps} matches & ≥${minMins} mins for percentile radar (${s.apps} apps, ${Math.round(s.total_minutes)} mins)`;
       }
 
       profileRadarChartInstance = new Chart(ctx, {
         type: 'radar',
         data: {
-          labels: ['Benchmark Delta (Δ)', 'Goal Threat (G+A/90)', 'Succ. Passes / 90', 'Tackles Won / 90', 'Athleticism (Spd+Dist)'],
+          labels: [
+            'Benchmark Delta (Δ)',
+            'Goals / 90',
+            'Assists / 90',
+            'Shot Conv %',
+            'Succ. Passes / 90',
+            'Tackles Won / 90',
+            'Interceptions / 90',
+            'Avg Speed',
+            'Dribble Dist / 90'
+          ],
           datasets: [{
             label: isPctEligible ? `${s.player_name} (Percentile)` : s.player_name,
             data: radarData,
@@ -7965,12 +8145,282 @@
             legend: { display: false },
             tooltip: {
               callbacks: {
-                label: (c) => isPctEligible ? `${c.label}: ${c.raw}th percentile` : 'Insufficient minutes (<10 matches / <900 mins)'
+                label: (c) => isPctEligible ? `${c.label}: ${c.raw}th percentile` : `Insufficient minutes (<${minApps} matches / <${minMins} mins)`
               }
             }
           }
         }
       });
+    }
+
+    // --- COMPARE 2 PLAYERS ---
+    async function loadComparePlayersList() {
+      try {
+        const res = await fetch(`/api/player-profile/list?domain=${activeDomain}`);
+        const data = await res.json();
+        comparePlayersList = data.players || [];
+        if (comparePlayersList.length > 0) {
+          if (!comparePlayerA || !comparePlayersList.some(p => p.name === comparePlayerA)) {
+            comparePlayerA = comparePlayersList[0].name;
+          }
+          if (!comparePlayerB || !comparePlayersList.some(p => p.name === comparePlayerB)) {
+            comparePlayerB = (comparePlayersList[1] || comparePlayersList[0]).name;
+          }
+        } else {
+          comparePlayerA = null;
+          comparePlayerB = null;
+        }
+        renderCompareDropdown('A', '');
+        renderCompareDropdown('B', '');
+        await loadCompareData();
+      } catch (err) {
+        console.error('Failed to load compare players list:', err);
+      }
+    }
+
+    function renderCompareDropdown(side, query = '') {
+      const sel = document.getElementById(side === 'A' ? 'compareSelectA' : 'compareSelectB');
+      if (!sel) return;
+      const q = (query || '').toLowerCase().trim();
+      const filtered = comparePlayersList.filter(p =>
+        !q || p.name.toLowerCase().includes(q) || (p.primary_position && p.primary_position.toLowerCase().includes(q))
+      );
+      const currentVal = side === 'A' ? comparePlayerA : comparePlayerB;
+      sel.innerHTML = filtered.map(p =>
+        `<option value="${escHtml(p.name)}" ${currentVal && currentVal.toLowerCase() === p.name.toLowerCase() ? 'selected' : ''}>
+          ${escHtml(p.name)} (${escHtml(p.primary_position || 'N/A')} • ${p.apps} apps • ${p.avg_rating}⭐)
+        </option>`
+      ).join('');
+      if (filtered.length > 0 && !filtered.some(p => p.name === currentVal)) {
+        const nextName = filtered[0].name;
+        if (side === 'A') comparePlayerA = nextName;
+        else comparePlayerB = nextName;
+        sel.value = nextName;
+      }
+    }
+
+    function filterCompareDropdown(side, query) {
+      renderCompareDropdown(side, query);
+      loadCompareData();
+    }
+
+    function onCompareSelectChange(side, val) {
+      if (side === 'A') comparePlayerA = val;
+      else comparePlayerB = val;
+      loadCompareData();
+    }
+
+    function swapComparePlayers() {
+      const tmp = comparePlayerA;
+      comparePlayerA = comparePlayerB;
+      comparePlayerB = tmp;
+      const selA = document.getElementById('compareSelectA');
+      const selB = document.getElementById('compareSelectB');
+      if (selA && comparePlayerA) selA.value = comparePlayerA;
+      if (selB && comparePlayerB) selB.value = comparePlayerB;
+      loadCompareData();
+    }
+
+    async function loadCompareData() {
+      if (!comparePlayerA || !comparePlayerB) return;
+      try {
+        const [resA, resB] = await Promise.all([
+          fetch(`/api/player-profile?name=${encodeURIComponent(comparePlayerA)}&domain=${activeDomain}`),
+          fetch(`/api/player-profile?name=${encodeURIComponent(comparePlayerB)}&domain=${activeDomain}`)
+        ]);
+        const [dataA, dataB] = await Promise.all([resA.json(), resB.json()]);
+        const sA = dataA.summary || {};
+        const sB = dataB.summary || {};
+        renderCompareHero(sA, sB);
+        renderCompareRadar(sA, sB);
+        renderCompareStatsTable(sA, sB);
+      } catch (err) {
+        console.error('Failed to load compare data:', err);
+      }
+    }
+
+    function renderCompareHero(sA, sB) {
+      const grid = document.getElementById('compareHeroGrid');
+      if (!grid) return;
+      const buildCard = (s, label, borderCls, badgeCls, nameHoverCls) => `
+        <div class="bg-slate-900 border ${borderCls} rounded-2xl p-5 flex items-center justify-between gap-4 shadow-sm">
+          <div class="min-w-0 space-y-1">
+            <div class="flex items-center gap-2">
+              <span class="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded ${badgeCls}">${label}</span>
+              <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 text-slate-300">${escHtml(s.primary_position || 'N/A')}</span>
+              <span class="text-[10px] text-slate-400 font-mono">${s.apps || 0} apps • ${Math.round(s.total_minutes || 0)}m</span>
+            </div>
+            <button onclick="openPlayerProfile('${escJsUri(s.player_name || '')}')"
+                    class="text-lg sm:text-xl font-black text-white ${nameHoverCls} transition-colors truncate block text-left cursor-pointer">
+              ${escHtml(s.player_name || '-')}
+            </button>
+            <div class="flex flex-wrap items-center gap-3 text-[11px] text-slate-300 font-mono pt-1">
+              <span>⚽ <strong class="text-white">${Math.round(s.goals || 0)}</strong>G</span>
+              <span>🅰️ <strong class="text-white">${Math.round(s.assists || 0)}</strong>A</span>
+              <span>👔 <strong class="text-emerald-400">${s.manager_motms || 0}</strong> Mgr</span>
+              <span>⭐ <strong class="text-amber-400">${s.motms || 0}</strong> MOTM</span>
+            </div>
+          </div>
+          <div class="text-right shrink-0 bg-slate-950/80 px-3.5 py-2.5 rounded-xl border border-slate-800">
+            <span class="text-[10px] uppercase text-slate-400 font-bold block">Avg Rating</span>
+            <span class="text-2xl font-black text-white">${s.avg_rating ?? '-'}</span>
+            <span class="text-[10px] text-slate-400 font-mono block">Win ${s.win_rate ?? 0}%</span>
+          </div>
+        </div>`;
+      grid.innerHTML =
+        buildCard(sA, 'Player A', 'border-emerald-500/40', 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30', 'hover:text-emerald-300') +
+        buildCard(sB, 'Player B', 'border-sky-500/40', 'bg-sky-500/15 text-sky-400 border border-sky-500/30', 'hover:text-sky-300');
+    }
+
+    function renderCompareRadar(sA, sB) {
+      const ctx = document.getElementById('compareRadarChart');
+      if (!ctx) return;
+      if (compareRadarChartInstance) compareRadarChartInstance.destroy();
+
+      const pA = sA.radar_percentiles || {};
+      const pB = sB.radar_percentiles || {};
+      const elA = !!pA.eligible;
+      const elB = !!pB.eligible;
+      const minApps = pA.min_apps_req || pB.min_apps_req || (activeDomain === 'international' ? 3 : 11);
+      const minMins = pA.min_mins_req || pB.min_mins_req || (activeDomain === 'international' ? 180 : 900);
+      const poolSize = pA.pool_size || pB.pool_size || 0;
+
+      const subEl = document.getElementById('compareRadarSubtitle');
+      if (subEl) {
+        if (elA && elB) {
+          subEl.textContent = `Per-90 percentile vs ${poolSize} players (≥${minApps} matches & ≥${minMins} mins)`;
+        } else {
+          const notes = [];
+          if (!elA) notes.push(`${sA.player_name || 'Player A'} (${sA.apps || 0} apps, ${Math.round(sA.total_minutes || 0)}m)`);
+          if (!elB) notes.push(`${sB.player_name || 'Player B'} (${sB.apps || 0} apps, ${Math.round(sB.total_minutes || 0)}m)`);
+          subEl.textContent = `Requires ≥${minApps} matches & ≥${minMins} mins for radar: ${notes.join(', ')}`;
+        }
+      }
+
+      const toArr = (pct, ok) => ok
+        ? [pct.delta || 0, pct.goals_p90 || 0, pct.assists_p90 || 0, pct.shot_conv || 0, pct.pass_p90 || 0, pct.tackle_p90 || 0, pct.interceptions_p90 || 0, pct.speed || 0, pct.dist_p90 || 0]
+        : [0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+      compareRadarChartInstance = new Chart(ctx, {
+        type: 'radar',
+        data: {
+          labels: [
+            'Benchmark Delta (Δ)',
+            'Goals / 90',
+            'Assists / 90',
+            'Shot Conv %',
+            'Succ. Passes / 90',
+            'Tackles Won / 90',
+            'Interceptions / 90',
+            'Avg Speed',
+            'Dribble Dist / 90'
+          ],
+          datasets: [
+            {
+              label: sA.player_name || 'Player A',
+              data: toArr(pA, elA),
+              backgroundColor: 'rgba(16, 185, 129, 0.22)',
+              borderColor: '#10b981',
+              pointBackgroundColor: '#10b981',
+              pointBorderColor: '#fff',
+              borderWidth: 2
+            },
+            {
+              label: sB.player_name || 'Player B',
+              data: toArr(pB, elB),
+              backgroundColor: 'rgba(56, 189, 248, 0.22)',
+              borderColor: '#38bdf8',
+              pointBackgroundColor: '#38bdf8',
+              pointBorderColor: '#fff',
+              borderWidth: 2
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            r: {
+              angleLines: { color: 'rgba(255, 255, 255, 0.1)' },
+              grid: { color: 'rgba(255, 255, 255, 0.1)' },
+              pointLabels: { color: '#94a3b8', font: { size: 10, weight: 'bold' } },
+              ticks: { display: false, maxTicksLimit: 5, beginAtZero: true, max: 100 }
+            }
+          },
+          plugins: {
+            legend: {
+              display: true,
+              labels: { color: '#e2e8f0', font: { size: 11, weight: 'bold' } }
+            },
+            tooltip: {
+              callbacks: {
+                label: (c) => `${c.dataset.label}: ${c.raw}th percentile`
+              }
+            }
+          }
+        }
+      });
+    }
+
+    function renderCompareStatsTable(sA, sB) {
+      const thA = document.getElementById('compareThA');
+      const thB = document.getElementById('compareThB');
+      if (thA) thA.textContent = sA.player_name || 'Player A';
+      if (thB) thB.textContent = sB.player_name || 'Player B';
+
+      const tbody = document.getElementById('compareStatsTableBody');
+      if (!tbody) return;
+
+      const p90A = Math.max(1, (sA.total_minutes || 90) / 90);
+      const p90B = Math.max(1, (sB.total_minutes || 90) / 90);
+      const distA = sA.distance_dribbled_per_90 ?? sA.avg_distance_dribbled ?? 0;
+      const distB = sB.distance_dribbled_per_90 ?? sB.avg_distance_dribbled ?? 0;
+      const convA = sA.shot_conversion ?? (sA.shots_total > 0 ? +((sA.goals / sA.shots_total) * 100).toFixed(1) : 0);
+      const convB = sB.shot_conversion ?? (sB.shots_total > 0 ? +((sB.goals / sB.shots_total) * 100).toFixed(1) : 0);
+
+      const rows = [
+        { section: 'Overview' },
+        { label: 'Appearances', a: sA.apps || 0, b: sB.apps || 0, fmt: v => Math.round(v) },
+        { label: 'Total Minutes', a: sA.total_minutes || 0, b: sB.total_minutes || 0, fmt: v => `${Math.round(v)}'` },
+        { label: 'Avg Rating', a: sA.avg_rating || 0, b: sB.avg_rating || 0, fmt: v => Number(v).toFixed(2) },
+        { label: 'Win Rate %', a: sA.win_rate || 0, b: sB.win_rate || 0, fmt: v => `${v}%` },
+        { label: 'Manager MOTMs', a: sA.manager_motms || 0, b: sB.manager_motms || 0, fmt: v => Math.round(v) },
+        { label: 'Star MOTMs', a: sA.motms || 0, b: sB.motms || 0, fmt: v => Math.round(v) },
+        { section: 'Attacking & Shooting' },
+        { label: 'Total Goals', a: sA.goals || 0, b: sB.goals || 0, fmt: v => Math.round(v) },
+        { label: 'Goals / 90', a: sA.goals_per_90 || 0, b: sB.goals_per_90 || 0, fmt: v => Number(v).toFixed(2) },
+        { label: 'Total Assists', a: sA.assists || 0, b: sB.assists || 0, fmt: v => Math.round(v) },
+        { label: 'Assists / 90', a: sA.assists_per_90 || 0, b: sB.assists_per_90 || 0, fmt: v => Number(v).toFixed(2) },
+        { label: 'G+A / 90', a: sA.ga_per_90 || 0, b: sB.ga_per_90 || 0, fmt: v => Number(v).toFixed(2) },
+        { label: 'Shot Conversion %', a: convA, b: convB, fmt: v => `${v}%` },
+        { label: 'Shot Accuracy %', a: sA.shot_acc || 0, b: sB.shot_acc || 0, fmt: v => `${v}%` },
+        { section: 'Passing & Playmaking' },
+        { label: 'Pass Accuracy %', a: sA.pass_acc || 0, b: sB.pass_acc || 0, fmt: v => `${v}%` },
+        { label: 'Succ. Passes / 90', a: sA.passes_successful_per_90 ?? +( (sA.passes_successful || 0) / p90A ).toFixed(1), b: sB.passes_successful_per_90 ?? +( (sB.passes_successful || 0) / p90B ).toFixed(1), fmt: v => Number(v).toFixed(1) },
+        { section: 'Defending & Athleticism' },
+        { label: 'Tackles Won / 90', a: sA.tackles_won_per_90 ?? +( (sA.tackles_won || 0) / p90A ).toFixed(2), b: sB.tackles_won_per_90 ?? +( (sB.tackles_won || 0) / p90B ).toFixed(2), fmt: v => Number(v).toFixed(2) },
+        { label: 'Tackle Win %', a: sA.tackle_win_pct || 0, b: sB.tackle_win_pct || 0, fmt: v => `${v}%` },
+        { label: 'Interceptions / 90', a: sA.interceptions_per_90 ?? +( (sA.interceptions || 0) / p90A ).toFixed(2), b: sB.interceptions_per_90 ?? +( (sB.interceptions || 0) / p90B ).toFixed(2), fmt: v => Number(v).toFixed(2) },
+        { label: 'Avg Speed (km/h)', a: sA.avg_speed || 0, b: sB.avg_speed || 0, fmt: v => Number(v).toFixed(2) },
+        { label: 'Dribble Dist / 90 (m)', a: distA, b: distB, fmt: v => Number(v).toFixed(1) }
+      ];
+
+      tbody.innerHTML = rows.map(r => {
+        if (r.section) {
+          return `<tr class="bg-slate-950/90"><td colspan="3" class="px-2.5 py-1.5 text-[10px] font-black uppercase tracking-wider text-slate-400">${escHtml(r.section)}</td></tr>`;
+        }
+        const aWin = r.a > r.b;
+        const bWin = r.b > r.a;
+        const aCls = aWin ? 'text-emerald-400 font-black' : 'text-slate-300';
+        const bCls = bWin ? 'text-sky-400 font-black' : 'text-slate-300';
+        return `
+          <tr class="hover:bg-slate-800/40 transition-colors">
+            <td class="p-2 text-right ${aCls}">${escHtml(r.fmt(r.a))}</td>
+            <td class="p-2 text-center text-slate-400 font-sans">${escHtml(r.label)}</td>
+            <td class="p-2 text-left ${bCls}">${escHtml(r.fmt(r.b))}</td>
+          </tr>
+        `;
+      }).join('');
     }
 
     function resetPlayerPreferredName() {
